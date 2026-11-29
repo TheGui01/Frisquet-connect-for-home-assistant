@@ -60,7 +60,7 @@ Please consider that values you will get will have 1 day offset : HA will record
 If you want more accurate values and you have a Gazpar Gas meter (France), I recommend you to see those 2 videos below :<br>
 https://youtu.be/YMdMFE2ysZE?si=W_hLeRye67dGsnlm  &  https://youtu.be/mjTrnnkuIUk?si=RKshhFiMmjamkC3i This setup allows to have accurate data that will be recorded for every 30 minutes in your energy dashboard. You can also track instant consumption with a derivative sensor.
 
-## frisquet-schedule-card
+## frisquet-schedule-card and frisquet-day-card
 You can now display the scheduling of the week and see range of each cycle reduit/confort
 
 ### Install
@@ -71,4 +71,12 @@ You can now display the scheduling of the week and see range of each cycle redui
 ```yaml
 type: custom:frisquet-schedule-card
 entity: climate.maison_zone_1
+```
+
+```yaml
+type: custom:frisquet-day-card
+entity: climate.maison_zone_1
+comfort_temp: maison_consigne_zone_1_confort
+reduced_temp: maison_consigne_zone_1_reduit
+frost_temp: maison_consigne_zone_1_hors_gel
 ```

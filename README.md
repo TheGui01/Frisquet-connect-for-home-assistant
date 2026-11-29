@@ -79,3 +79,11 @@ You can now display the scheduling of the week and see range of each cycle redui
 type: custom:frisquet-schedule-card
 entity: climate.maison_zone_1
 ```
+
+```yaml
+type: custom:frisquet-day-card
+entity: climate.maison_zone_1
+comfort_temp: maison_consigne_zone_1_confort
+reduced_temp: maison_consigne_zone_1_reduit
+frost_temp: maison_consigne_zone_1_hors_gel
+```

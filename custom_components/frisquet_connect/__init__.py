@@ -5,6 +5,7 @@ import logging
 import voluptuous as vol
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 
+
 import asyncio
 from homeassistant.core import HomeAssistant, Event, callback, ServiceCall
 from homeassistant.config_entries import ConfigEntry
@@ -16,16 +17,31 @@ from .const import (
 )
 from pathlib import Path
 import hashlib
-CARD_URL = "/frisquet_connect/frisquet-schedule-card.js"
-CARD_PATH = Path(__file__).parent / "www" / "frisquet-schedule-card.js"
-# Empreinte du fichier ajoutée à l'URL de la ressource : elle change à chaque
-# nouvelle version de la carte, ce qui force les navigateurs à la recharger.
-CARD_VERSION = hashlib.sha1(CARD_PATH.read_bytes()).hexdigest()[:8]
-CARD_RESOURCE_URL = f"{CARD_URL}?v={CARD_VERSION}"
+
+CARD_BASE_URL = "/frisquet_connect"
+CARD_FILES = [
+    "frisquet-schedule-card.js",
+    "frisquet-day-card.js",
+]
+
+# Empreinte de chaque fichier ajoutée à l'URL de la ressource : elle change à
+# chaque nouvelle version de la carte, ce qui force les navigateurs à la recharger.
+CARDS = []
+for _name in CARD_FILES:
+    _path = Path(__file__).parent / "www" / _name
+    _version = hashlib.sha1(_path.read_bytes()).hexdigest()[:8]
+    CARDS.append(
+        {
+            "url": f"{CARD_BASE_URL}/{_name}",
+            "path": _path,
+            "resource_url": f"{CARD_BASE_URL}/{_name}?v={_version}",
+        }
+    )
 # from homeassistant.components.frontend import async_register_extra_module_url
 
 
 """Initialisation du package de l'intégration Frisquet Connect"""
+
 
 _LOGGER = logging.getLogger(__name__)
 SERVICE_RELOAD = "reload"
@@ -41,23 +57,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await hass.http.async_register_static_paths(
             [
                 StaticPathConfig(
-                    url_path=CARD_URL,
-                    path=str(CARD_PATH),
+                    url_path=card["url"],
+                    path=str(card["path"]),
                     cache_headers=False,
                 )
+                for card in CARDS
             ]
         )
 
     @callback
     def _async_register_schedule_card_resource(event: Event) -> None:
-        """Enregistre la ressource Lovelace après le démarrage de HA."""
+        """Enregistre les ressources Lovelace après le démarrage de HA."""
 
         lovelace_data = hass.data.get("lovelace")
 
         if not lovelace_data:
             _LOGGER.warning(
-                "Lovelace n'est pas disponible : la carte Frisquet doit être "
-                "ajoutée manuellement dans les ressources du tableau de bord."
+                "Lovelace n'est pas disponible : les cartes Frisquet doivent être "
+                "ajoutées manuellement dans les ressources du tableau de bord."
             )
             return
 
@@ -66,48 +83,52 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if resources is None:
             _LOGGER.warning(
                 "Le gestionnaire de ressources Lovelace n'est pas disponible : "
-                "la carte Frisquet doit être ajoutée manuellement."
+                "les cartes Frisquet doivent être ajoutées manuellement."
             )
             return
 
-        existing = [
-            resource
-            for resource in resources.async_items()
-            if (resource.get("url") or "").split("?")[0] == CARD_URL
-        ]
+        for card in CARDS:
+            card_url = card["url"]
+            card_resource_url = card["resource_url"]
 
-        if any(resource.get("url") == CARD_RESOURCE_URL for resource in existing):
-            _LOGGER.debug(
-                "La ressource Lovelace %s est déjà enregistrée.",
-                CARD_RESOURCE_URL,
-            )
-            return
+            existing = [
+                resource
+                for resource in resources.async_items()
+                if (resource.get("url") or "").split("?")[0] == card_url
+            ]
 
-        if existing:
-            # Nouvelle version de la carte : mettre à jour l'URL existante
-            # plutôt que d'ajouter une seconde ressource.
-            if not hasattr(resources, "async_update_item"):
-                return
-            hass.async_create_task(
-                resources.async_update_item(
-                    existing[0]["id"],
-                    {"res_type": "module", "url": CARD_RESOURCE_URL},
+            if any(resource.get("url") == card_resource_url for resource in existing):
+                _LOGGER.debug(
+                    "La ressource Lovelace %s est déjà enregistrée.",
+                    card_resource_url,
                 )
-            )
-        else:
-            hass.async_create_task(
-                resources.async_create_item(
-                    {
-                        "res_type": "module",
-                        "url": CARD_RESOURCE_URL,
-                    }
-                )
-            )
+                continue
 
-        _LOGGER.info(
-            "Ressource Lovelace %s enregistrée pour la carte Frisquet.",
-            CARD_RESOURCE_URL,
-        )
+            if existing:
+                # Nouvelle version de la carte : mettre à jour l'URL existante
+                # plutôt que d'ajouter une seconde ressource.
+                if not hasattr(resources, "async_update_item"):
+                    continue
+                hass.async_create_task(
+                    resources.async_update_item(
+                        existing[0]["id"],
+                        {"res_type": "module", "url": card_resource_url},
+                    )
+                )
+            else:
+                hass.async_create_task(
+                    resources.async_create_item(
+                        {
+                            "res_type": "module",
+                            "url": card_resource_url,
+                        }
+                    )
+                )
+
+            _LOGGER.info(
+                "Ressource Lovelace %s enregistrée pour la carte Frisquet.",
+                card_resource_url,
+            )
 
     hass.bus.async_listen_once(
         EVENT_HOMEASSISTANT_STARTED,
