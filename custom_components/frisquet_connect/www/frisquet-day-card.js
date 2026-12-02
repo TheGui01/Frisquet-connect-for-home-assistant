@@ -6,18 +6,24 @@
  * 48 créneaux de 30 min, 1 = Confort) et attribut optionnel `hors_gel`
  * (même format, 1 = Hors gel).
  *
- * Édition : bouton « Modifier » -> choix du pinceau (Confort, Réduit,
- * Hors gel), clic / glissement sur l'anneau pour peindre des créneaux de
- * 30 min, « Enregistrer » -> frisquet_connect.set_programmation (semaine
- * complète) puis frisquet_connect.set_hors_gel si l'entité le supporte.
+ * Centre de l'anneau : température actuelle (attribut current_temperature)
+ * + icône du préréglage (attribut preset_mode). Un clic ouvre le more-info
+ * du climate. Les tuiles Confort / Réduit / Hors gel ouvrent le more-info de
+ * l'entité de consigne associée. Le chauffe-eau (water_heater) est affiché
+ * sous l'anneau et ouvre son more-info.
  *
- * Configuration :
+ * Édition de la programmation : « Modifier » -> pinceau (Confort, Réduit,
+ * Hors gel), clic / glissement sur l'anneau, « Enregistrer ».
+ *
+ * Configuration (aussi modifiable via l'éditeur visuel) :
  *   entity: climate.xxx                 (obligatoire)
- *   title / zone                        (optionnel, affichés sur une ligne)
+ *   title / zone
  *   comfort_temp / reduced_temp / frost_temp
  *       (nombre, entity_id avec ou sans domaine, ou nom d'attribut)
- *   service: frisquet_connect.set_programmation (optionnel)
- *   confort_color / reduit_color / hors_gel_color (optionnel)
+ *   water_heater: water_heater.xxx
+ *   preset_icons: { "Nom du préréglage": "mdi:icone" }
+ *   service: frisquet_connect.set_programmation
+ *   confort_color / reduit_color / hors_gel_color
  */
 
 const DEFAULT_CONFORT_COLOR = "#ff5252";
@@ -64,6 +70,14 @@ function createElement(tag, className, text) {
     if (text !== undefined && text !== null) el.textContent = String(text);
     return el;
 }
+
+const slugify = (value) =>
+    String(value ?? "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
 
 const CARD_STYLES = `
   :host {
@@ -139,6 +153,9 @@ const CARD_STYLES = `
     font-size: 0.9em;
   }
 
+  .mode.clickable { cursor: pointer; }
+  .mode.clickable:active .tile { filter: brightness(0.9); }
+
   .tile {
     width: 88px;
     padding: 10px 0;
@@ -167,11 +184,16 @@ const CARD_STYLES = `
     margin: 4px 0;
   }
 
+  .donutwrap {
+    position: relative;
+    width: 100%;
+    max-width: 400px;
+    margin: 0 auto;
+  }
+
   .donut {
     width: 100%;
-    max-width: 340px;
     display: block;
-    margin: 0 auto;
   }
 
   .donut.editable {
@@ -179,6 +201,34 @@ const CARD_STYLES = `
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;
+  }
+
+ .center {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 38%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+
+  .center:active { background: rgba(127, 127, 127, 0.15); }
+
+  .center .temp {
+    font-size: 1.6em;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .center ha-icon {
+    --mdc-icon-size: 26px;
+    color: var(--secondary-text-color);
   }
 
   .lbl { font-size: 12px; fill: var(--primary-text-color); }
@@ -204,6 +254,30 @@ const CARD_STYLES = `
   .dot.confort { background: var(--frisquet-confort-color); }
   .dot.reduit { background: var(--frisquet-reduit-color); }
   .dot.horsgel { background: var(--frisquet-horsgel-color); }
+
+  .water {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--divider-color, #ccc);
+    border-radius: 12px;
+    cursor: pointer;
+  }
+
+  .water:active { background: rgba(127, 127, 127, 0.15); }
+
+  .water ha-icon {
+    --mdc-icon-size: 28px;
+    color: var(--secondary-text-color);
+    flex: none;
+  }
+
+  .water .winfo { flex: 1; min-width: 0; }
+  .water .wname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .water .wstate { font-size: 0.85em; color: var(--secondary-text-color); }
+  .water .wtemp { font-size: 1.2em; font-weight: 600; white-space: nowrap; }
 
   .brushes {
     display: flex;
@@ -248,6 +322,23 @@ const CARD_STYLES = `
 `;
 
 class FrisquetDayCard extends HTMLElement {
+    // ------------------------------------------------------------- éditeur
+
+    static getConfigElement() {
+        return document.createElement("frisquet-day-card-editor");
+    }
+
+    static getStubConfig(hass) {
+        const entity = Object.keys(hass?.states || {}).find(
+            (id) =>
+                id.startsWith("climate.") &&
+                Array.isArray(hass.states[id].attributes?.programmation)
+        );
+        return { entity: entity || "" };
+    }
+
+    // ------------------------------------------------------------- cycle
+
     setConfig(config) {
         if (!config || typeof config !== "object") {
             throw new Error("Configuration de la carte invalide.");
@@ -257,8 +348,8 @@ class FrisquetDayCard extends HTMLElement {
         }
 
         this.config = config;
-        this._hass = null;
-        this._day = todayIndex();
+        this._hass = this._hass || null;
+        this._day = this._day ?? todayIndex();
         this._editMode = false;
         this._edit = null;
         this._brush = 1;
@@ -280,17 +371,24 @@ class FrisquetDayCard extends HTMLElement {
     }
 
     getCardSize() {
-        return 8;
-    }
-
-    static getStubConfig() {
-        return { entity: "" };
+        return 9;
     }
 
     // ------------------------------------------------------------- données
 
     _getEntity() {
         return this._hass ? this._hass.states[this.config.entity] : null;
+    }
+
+    _moreInfo(entityId) {
+        if (!entityId) return;
+        this.dispatchEvent(
+            new CustomEvent("hass-more-info", {
+                bubbles: true,
+                composed: true,
+                detail: { entityId },
+            })
+        );
     }
 
     _sameProg(a, b) {
@@ -350,22 +448,30 @@ class FrisquetDayCard extends HTMLElement {
         return slots;
     }
 
-    _temp(key) {
+    // entity_id associé à une clé de config (comfort_temp...), ou null.
+    _tempEntityId(key) {
         const c = this.config[key];
-        if (c === undefined || c === null) return null;
-        if (typeof c === "number") return c;
-
+        if (typeof c !== "string" || c === "") return null;
         const states = this._hass.states;
-        const candidates = String(c).includes(".")
+        const candidates = c.includes(".")
             ? [c]
             : [`number.${c}`, `sensor.${c}`, `input_number.${c}`];
+        return candidates.find((id) => states[id]) || null;
+    }
 
-        for (const id of candidates) {
-            const st = states[id];
-            if (st && st.state !== "unknown" && st.state !== "unavailable") {
+    _temp(key) {
+        const c = this.config[key];
+        if (c === undefined || c === null || c === "") return null;
+        if (typeof c === "number") return c;
+
+        const id = this._tempEntityId(key);
+        if (id) {
+            const st = this._hass.states[id];
+            if (st.state !== "unknown" && st.state !== "unavailable") {
                 const value = parseFloat(st.state);
                 if (!isNaN(value)) return value;
             }
+            return null;
         }
 
         // Repli : nom d'attribut de l'entité climate
@@ -377,6 +483,23 @@ class FrisquetDayCard extends HTMLElement {
         return t === null || t === undefined || isNaN(t)
             ? "--"
             : `${Number(t).toFixed(1).replace(".", ",")}°C`;
+    }
+
+    _presetIcon(preset) {
+        if (!preset) return null;
+        const custom = this.config.preset_icons?.[preset];
+        if (custom) return custom;
+
+        const p = String(preset)
+            .toLowerCase()
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "");
+
+        if (/hors.?gel|frost|away|absent|vacances/.test(p)) return "mdi:snowflake";
+        if (/reduit|reduced|eco|night|nuit|sleep/.test(p)) return "mdi:leaf";
+        if (/confort|comfort|home|day|jour/.test(p)) return "mdi:sofa";
+        if (/boost|turbo/.test(p)) return "mdi:rocket-launch";
+        return "mdi:thermostat";
     }
 
     // ------------------------------------------------------------- dessin
@@ -514,33 +637,96 @@ class FrisquetDayCard extends HTMLElement {
 
         // Tuiles, de gauche à droite : Confort, Réduit, Hors gel
         const modes = createElement("div", "modes");
-        modes.appendChild(this._modeTile("confort", "mdi:sofa", this._temp("comfort_temp"), "CONFORT"));
-        modes.appendChild(this._modeTile("reduit", "mdi:leaf", this._temp("reduced_temp"), "RÉDUIT"));
+        modes.appendChild(
+            this._modeTile("confort", "mdi:sofa", this._temp("comfort_temp"), "CONFORT", this._tempEntityId("comfort_temp"))
+        );
+        modes.appendChild(
+            this._modeTile("reduit", "mdi:leaf", this._temp("reduced_temp"), "RÉDUIT", this._tempEntityId("reduced_temp"))
+        );
         if (this._supportsHorsGel) {
             modes.appendChild(
-                this._modeTile("horsgel", "mdi:snowflake", this._temp("frost_temp"), "HORS GEL")
+                this._modeTile("horsgel", "mdi:snowflake", this._temp("frost_temp"), "HORS GEL", this._tempEntityId("frost_temp"))
             );
         }
         card.appendChild(modes);
 
         card.appendChild(createElement("div", "daytitle", DAY_NAMES[this._day]));
 
-        // Anneau (le <svg> reste en place pendant la peinture)
-        const donutWrap = createElement("div");
-        donutWrap.innerHTML =
-            `<svg viewBox="0 0 300 300" class="donut${this._editMode ? " editable" : ""}">` +
+        // Anneau + centre (température actuelle et préréglage)
+        const wrap = createElement("div", "donutwrap");
+        const svgHolder = createElement("div");
+        svgHolder.innerHTML =
+            `<svg viewBox="-30 -30 360 360" class="donut${this._editMode ? " editable" : ""}">` +
             `<g class="dyn">${this._donutInner(slots, colors)}</g></svg>`;
-        card.appendChild(donutWrap);
+        wrap.appendChild(svgHolder);
+        wrap.appendChild(this._createCenter(stateObject));
+        card.appendChild(wrap);
 
         card.appendChild(this._createLegend());
+
+        const water = this._createWaterHeater();
+        if (water) card.appendChild(water);
+
         card.appendChild(this._createActions());
 
         this._setContent(card);
         this._wireEvents();
     }
 
-    _modeTile(cls, icon, temp, label) {
-        const mode = createElement("div", `mode ${cls}`);
+    _climateColor(st) {
+        const s = st.state;
+        if (s === "unavailable") return "var(--state-climate-unavailable-color, var(--state-unavailable-color))";
+        if (s === "off") return "var(--state-climate-off-color, var(--state-inactive-color))";
+
+        const ACTION_TO_MODE = {
+            heating: "heat",
+            cooling: "cool",
+            drying: "dry",
+            fan: "fan_only",
+            defrosting: "heat",
+        };
+        const mode = slugify(ACTION_TO_MODE[st.attributes?.hvac_action] || s);
+        return `var(--state-climate-${mode}-color, var(--state-climate-active-color, var(--state-active-color)))`;
+    }
+    _waterHeaterColor(st) {
+        const s = st.state;
+        if (s === "unavailable") return "var(--state-unavailable-color)";
+
+        const key = slugify(s);
+        const active = s !== "off";
+        const kind = active ? "active" : "inactive";
+
+        return (
+            `var(--state-water_heater-${key}-color, ` +
+            `var(--state-water_heater-${kind}-color, ` +
+            `var(--state-${kind}-color)))`
+        );
+    }
+
+
+    _createCenter(stateObject) {
+        const center = createElement("div", "center");
+        center.title = "Détails du thermostat";
+
+        const current = parseFloat(stateObject.attributes?.current_temperature);
+        center.appendChild(createElement("span", "temp", this._fmtTemp(current)));
+
+        const preset = stateObject.attributes?.preset_mode;
+        const icon = this._presetIcon(preset);
+        if (icon) {
+            const ic = document.createElement("ha-icon");
+            ic.setAttribute("icon", icon);
+            ic.title = String(preset);
+            ic.style.color = this._climateColor(stateObject);
+            center.appendChild(ic);
+        }
+
+        center.addEventListener("click", () => this._moreInfo(this.config.entity));
+        return center;
+    }
+
+    _modeTile(cls, icon, temp, label, entityId) {
+        const mode = createElement("div", `mode ${cls}${entityId ? " clickable" : ""}`);
         const tile = createElement("div", "tile");
         const ic = document.createElement("ha-icon");
         ic.setAttribute("icon", icon);
@@ -548,7 +734,49 @@ class FrisquetDayCard extends HTMLElement {
         tile.appendChild(document.createTextNode(this._fmtTemp(temp)));
         mode.appendChild(tile);
         mode.appendChild(createElement("div", "name", label));
+
+        if (entityId) {
+            mode.addEventListener("click", () => this._moreInfo(entityId));
+        }
         return mode;
+    }
+
+    _createWaterHeater() {
+        const id = this.config.water_heater;
+        if (!id) return null;
+
+        const st = this._hass.states[id];
+        const box = createElement("div", "water");
+
+        const ic = document.createElement("ha-icon");
+        ic.setAttribute("icon", "mdi:water-boiler");
+        box.appendChild(ic);
+
+        const info = createElement("div", "winfo");
+        if (!st) {
+            info.appendChild(createElement("div", "wname", id));
+            info.appendChild(createElement("div", "wstate", "Entité introuvable"));
+            box.appendChild(info);
+            return box;
+        }
+
+        const stateText = this._hass.formatEntityState ? this._hass.formatEntityState(st) : st.state;
+        ic.style.color = this._waterHeaterColor(st);
+        info.appendChild(
+            createElement("div", "wname", st.attributes?.friendly_name || id)
+        );
+        info.appendChild(createElement("div", "wstate", stateText));
+        box.appendChild(info);
+
+        const current = parseFloat(st.attributes?.current_temperature);
+        const target = parseFloat(st.attributes?.temperature);
+        const parts = [];
+        if (!isNaN(current)) parts.push(this._fmtTemp(current));
+        if (!isNaN(target)) parts.push(`→ ${this._fmtTemp(target)}`);
+        if (parts.length) box.appendChild(createElement("div", "wtemp", parts.join(" ")));
+
+        box.addEventListener("click", () => this._moreInfo(id));
+        return box;
     }
 
     _createLegend() {
@@ -698,7 +926,7 @@ class FrisquetDayCard extends HTMLElement {
     // Convertit la position du pointeur en créneau (0..47) sur l'anneau.
     _slotFromEvent(svg, event) {
         const rect = svg.getBoundingClientRect();
-        const scale = rect.width / 300;
+        const scale = rect.width / 360;
         const dx = event.clientX - (rect.left + rect.width / 2);
         const dy = event.clientY - (rect.top + rect.height / 2);
         const dist = Math.hypot(dx, dy) / scale;
@@ -801,8 +1029,108 @@ class FrisquetDayCard extends HTMLElement {
     }
 }
 
+// ----------------------------------------------------------------- éditeur
+
+const EDITOR_LABELS = {
+    entity: "Thermostat (climate)",
+    title: "Titre",
+    zone: "Nom de la zone",
+    comfort_temp: "Consigne Confort",
+    reduced_temp: "Consigne Réduit",
+    frost_temp: "Consigne Hors gel",
+    water_heater: "Chauffe-eau (water_heater)",
+    //service: "Service d'enregistrement",
+    confort_color: "Couleur Confort",
+    reduit_color: "Couleur Réduit",
+    hors_gel_color: "Couleur Hors gel",
+};
+
+const TEMP_SELECTOR = {
+    entity: { domain: ["number", "input_number", "sensor"] },
+};
+
+const EDITOR_SCHEMA = [
+    { name: "entity", required: true, selector: { entity: { domain: "climate" } } },
+    {
+        type: "grid",
+        name: "",
+        schema: [
+            { name: "title", selector: { text: {} } },
+            { name: "zone", selector: { text: {} } },
+        ],
+    },
+    { name: "comfort_temp", selector: TEMP_SELECTOR },
+    { name: "reduced_temp", selector: TEMP_SELECTOR },
+    { name: "frost_temp", selector: TEMP_SELECTOR },
+    { name: "water_heater", selector: { entity: { domain: "water_heater" } } },
+    {
+        type: "expandable",
+        name: "",
+        title: "Avancé",
+        schema: [
+            //{ name: "service", selector: { text: {} } },
+            { name: "confort_color", selector: { text: {} } },
+            { name: "reduit_color", selector: { text: {} } },
+            { name: "hors_gel_color", selector: { text: {} } },
+        ],
+    },
+];
+
+const EDITOR_HELPERS = {
+    service: "Laisser vide pour frisquet_connect.set_programmation",
+    confort_color: "Couleur CSS : #ff9800, orange, rgb(255,152,0) ou var(--...). Défaut : #ff5252",
+    reduit_color: "Couleur CSS. Défaut : #42a5f5",
+    hors_gel_color: "Couleur CSS. Défaut : #90a4ae",
+    water_heater: "Optionnel : affiché sous l'anneau",
+    frost_temp: "Optionnel : n'apparaît que si l'entité expose hors_gel",
+};
+
+class FrisquetDayCardEditor extends HTMLElement {
+
+    setConfig(config) {
+        this._config = config;
+        this._render();
+    }
+
+    set hass(hass) {
+        this._hass = hass;
+        if (this._form) this._form.hass = hass;
+    }
+
+    _render() {
+        if (!this._form) {
+            this._form = document.createElement("ha-form");
+            this._form.computeLabel = (schema) => EDITOR_LABELS[schema.name] || schema.name;
+            this._form.computeHelper = (schema) => EDITOR_HELPERS[schema.name];
+            this._form.addEventListener("value-changed", (event) => {
+                event.stopPropagation();
+                const config = { ...event.detail.value };
+                for (const key of Object.keys(config)) {
+                    if (config[key] === "" || config[key] === undefined) delete config[key];
+                }
+                this._config = config;
+                this.dispatchEvent(
+                    new CustomEvent("config-changed", {
+                        detail: { config },
+                        bubbles: true,
+                        composed: true,
+                    })
+                );
+            });
+            this.appendChild(this._form);
+        }
+        this._form.hass = this._hass;
+        this._form.schema = EDITOR_SCHEMA;
+        this._form.data = this._config || {};
+    }
+
+}
+
 if (!customElements.get("frisquet-day-card")) {
     customElements.define("frisquet-day-card", FrisquetDayCard);
+}
+if (!customElements.get("frisquet-day-card-editor")) {
+    customElements.define("frisquet-day-card-editor", FrisquetDayCardEditor);
 }
 
 window.customCards = window.customCards || [];
