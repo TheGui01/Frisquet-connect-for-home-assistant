@@ -5,8 +5,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.core import HomeAssistant, callback
 
+
 from .climate import FrisquetConnectEntity
 from .const import DOMAIN, WaterHeaterModes
+
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +39,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
 
 class FrisquetWaterHeater(WaterHeaterEntity, CoordinatorEntity):
+    # Les icônes (entité et menu des modes) sont définies dans icons.json
+    # via cette clé de traduction.
+    _attr_translation_key = "ecs"
+
     def __init__(self, config_entry: ConfigEntry, coordinator: CoordinatorEntity, idx: str) -> None:
         super().__init__(coordinator)
         self.site = coordinator.data.get("nomInstall", "Frisquet")
@@ -44,13 +50,13 @@ class FrisquetWaterHeater(WaterHeaterEntity, CoordinatorEntity):
         self.idx = idx
         self._attr_unique_id = f"WH{coordinator.data['zone1']['identifiant_chaudiere']}9"
         self.operation_list = self._build_operation_list(
-           coordinator.data["modes_ecs_"])
+            coordinator.data["modes_ecs_"])
         self._attr_current_operation = self._frisquet_to_operation(
-           coordinator.data["ecs"][idx]["id"], idx)
+            coordinator.data["ecs"][idx]["id"], idx)
         self._attr_native_temperature_unit = "°C"
         # NEWOOD ADD :
-        self.IDchaudiere =coordinator.data['zone1']['identifiant_chaudiere']
-        self.token =coordinator.data['zone1']['token']
+        self.IDchaudiere = coordinator.data['zone1']['identifiant_chaudiere']
+        self.token = coordinator.data['zone1']['token']
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -67,10 +73,6 @@ class FrisquetWaterHeater(WaterHeaterEntity, CoordinatorEntity):
     def current_operation(self):
         """Return the current operation mode."""
         return self._frisquet_to_operation(self.coordinator.data["ecs"][self.idx]["id"], self.idx)
-
-    @property
-    def supported_features(self):
-        return WaterHeaterEntityFeature.OPERATION_MODE
 
     @property
     def available_operations(self):

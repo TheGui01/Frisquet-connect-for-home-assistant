@@ -17,6 +17,30 @@
                     }
                 }
             }
+        },
+        "water_heater": {
+            "ecs": {
+                "state": {
+                    "MAX": "mdi:fire",
+                    "Eco": "mdi:leaf",
+                    "Eco Timer": "mdi:timer-outline",
+                    "Eco +": "mdi:leaf-circle",
+                    "Eco + Timer": "mdi:timer-plus-outline",
+                    "Stop": "mdi:water-boiler-off"
+                },
+                "state_attributes": {
+                    "operation_mode": {
+                        "state": {
+                            "MAX": "mdi:fire",
+                            "Eco": "mdi:leaf",
+                            "Eco Timer": "mdi:timer-outline",
+                            "Eco +": "mdi:leaf-circle",
+                            "Eco + Timer": "mdi:timer-plus-outline",
+                            "Stop": "mdi:water-boiler-off"
+                        }
+                    }
+                }
+            }
         }
     }
 }

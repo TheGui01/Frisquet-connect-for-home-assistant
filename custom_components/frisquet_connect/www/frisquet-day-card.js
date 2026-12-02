@@ -9,8 +9,9 @@
  * Centre de l'anneau : température actuelle (attribut current_temperature)
  * + icône du préréglage (attribut preset_mode). Un clic ouvre le more-info
  * du climate. Les tuiles Confort / Réduit / Hors gel ouvrent le more-info de
- * l'entité de consigne associée. Le chauffe-eau (water_heater) est affiché
- * sous l'anneau et ouvre son more-info.
+ * l'entité de consigne associée. Le chauffe-eau (water_heater), affiché
+ * entre l'anneau et la légende uniquement s'il est configuré, montre le logo
+ * du chauffe-eau et l'icône du mode actif ; un clic ouvre son more-info.
  *
  * Édition de la programmation : « Modifier » -> pinceau (Confort, Réduit,
  * Hors gel), clic / glissement sur l'anneau, « Enregistrer ».
@@ -203,7 +204,7 @@ const CARD_STYLES = `
     -webkit-user-select: none;
   }
 
- .center {
+  .center {
     position: absolute;
     left: 50%;
     top: 50%;
@@ -234,6 +235,36 @@ const CARD_STYLES = `
   .lbl { font-size: 12px; fill: var(--primary-text-color); }
   .zero { font-size: 12px; fill: var(--secondary-text-color); }
 
+  .waterrow {
+    display: flex;
+    justify-content: flex-start;
+    margin: 4px 0 8px;
+  }
+
+  .water {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    padding: 6px 14px;
+    border: 1px solid var(--divider-color, #ccc);
+    border-radius: 22px;
+    cursor: pointer;
+  }
+
+  .water:active { background: rgba(127, 127, 127, 0.15); }
+  .water.missing { opacity: 0.4; cursor: default; }
+
+  .water ha-icon {
+    --mdc-icon-size: 34px;
+    display: flex;
+  }
+
+  .water ha-state-icon {
+    --mdc-icon-size: 20px;
+    display: flex;
+  }
+
   .legend {
     display: flex;
     justify-content: center;
@@ -254,30 +285,6 @@ const CARD_STYLES = `
   .dot.confort { background: var(--frisquet-confort-color); }
   .dot.reduit { background: var(--frisquet-reduit-color); }
   .dot.horsgel { background: var(--frisquet-horsgel-color); }
-
-  .water {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-top: 14px;
-    padding: 10px 14px;
-    border: 1px solid var(--divider-color, #ccc);
-    border-radius: 12px;
-    cursor: pointer;
-  }
-
-  .water:active { background: rgba(127, 127, 127, 0.15); }
-
-  .water ha-icon {
-    --mdc-icon-size: 28px;
-    color: var(--secondary-text-color);
-    flex: none;
-  }
-
-  .water .winfo { flex: 1; min-width: 0; }
-  .water .wname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .water .wstate { font-size: 0.85em; color: var(--secondary-text-color); }
-  .water .wtemp { font-size: 1.2em; font-weight: 600; white-space: nowrap; }
 
   .brushes {
     display: flex;
@@ -662,11 +669,15 @@ class FrisquetDayCard extends HTMLElement {
         wrap.appendChild(this._createCenter(stateObject));
         card.appendChild(wrap);
 
-        card.appendChild(this._createLegend());
-
+        // Chauffe-eau : seulement s'il est configuré, au-dessus de la légende
         const water = this._createWaterHeater();
-        if (water) card.appendChild(water);
+        if (water) {
+            const row = createElement("div", "waterrow");
+            row.appendChild(water);
+            card.appendChild(row);
+        }
 
+        card.appendChild(this._createLegend());
         card.appendChild(this._createActions());
 
         this._setContent(card);
@@ -688,6 +699,7 @@ class FrisquetDayCard extends HTMLElement {
         const mode = slugify(ACTION_TO_MODE[st.attributes?.hvac_action] || s);
         return `var(--state-climate-${mode}-color, var(--state-climate-active-color, var(--state-active-color)))`;
     }
+
     _waterHeaterColor(st) {
         const s = st.state;
         if (s === "unavailable") return "var(--state-unavailable-color)";
@@ -702,7 +714,6 @@ class FrisquetDayCard extends HTMLElement {
             `var(--state-${kind}-color)))`
         );
     }
-
 
     _createCenter(stateObject) {
         const center = createElement("div", "center");
@@ -746,37 +757,37 @@ class FrisquetDayCard extends HTMLElement {
         if (!id) return null;
 
         const st = this._hass.states[id];
-        const box = createElement("div", "water");
+        const badge = createElement("div", "water");
+        badge.setAttribute("role", "button");
 
-        const ic = document.createElement("ha-icon");
-        ic.setAttribute("icon", "mdi:water-boiler");
-        box.appendChild(ic);
+        // Logo standard du chauffe-eau (grand)
+        const base = document.createElement("ha-icon");
+        base.setAttribute("icon", "mdi:water-boiler");
+        badge.appendChild(base);
 
-        const info = createElement("div", "winfo");
         if (!st) {
-            info.appendChild(createElement("div", "wname", id));
-            info.appendChild(createElement("div", "wstate", "Entité introuvable"));
-            box.appendChild(info);
-            return box;
+            badge.classList.add("missing");
+            badge.title = `Entité introuvable : ${id}`;
+            return badge;
         }
 
-        const stateText = this._hass.formatEntityState ? this._hass.formatEntityState(st) : st.state;
-        ic.style.color = this._waterHeaterColor(st);
-        info.appendChild(
-            createElement("div", "wname", st.attributes?.friendly_name || id)
-        );
-        info.appendChild(createElement("div", "wstate", stateText));
-        box.appendChild(info);
+        const color = this._waterHeaterColor(st);
+        base.style.color = color;
 
-        const current = parseFloat(st.attributes?.current_temperature);
-        const target = parseFloat(st.attributes?.temperature);
-        const parts = [];
-        if (!isNaN(current)) parts.push(this._fmtTemp(current));
-        if (!isNaN(target)) parts.push(`→ ${this._fmtTemp(target)}`);
-        if (parts.length) box.appendChild(createElement("div", "wtemp", parts.join(" ")));
+        // Logo du mode actif (petit, icône définie dans icons.json)
+        const modeIcon = document.createElement("ha-state-icon");
+        modeIcon.hass = this._hass;
+        modeIcon.stateObj = st;
+        modeIcon.style.color = color;
+        badge.appendChild(modeIcon);
 
-        box.addEventListener("click", () => this._moreInfo(id));
-        return box;
+        const stateText = this._hass.formatEntityState
+            ? this._hass.formatEntityState(st)
+            : st.state;
+        badge.title = `${st.attributes?.friendly_name || id} : ${stateText}`;
+
+        badge.addEventListener("click", () => this._moreInfo(id));
+        return badge;
     }
 
     _createLegend() {
@@ -1081,7 +1092,7 @@ const EDITOR_HELPERS = {
     confort_color: "Couleur CSS : #ff9800, orange, rgb(255,152,0) ou var(--...). Défaut : #ff5252",
     reduit_color: "Couleur CSS. Défaut : #42a5f5",
     hors_gel_color: "Couleur CSS. Défaut : #90a4ae",
-    water_heater: "Optionnel : affiché sous l'anneau",
+    water_heater: "Optionnel : affiché au-dessus de la légende",
     frost_temp: "Optionnel : n'apparaît que si l'entité expose hors_gel",
 };
 
