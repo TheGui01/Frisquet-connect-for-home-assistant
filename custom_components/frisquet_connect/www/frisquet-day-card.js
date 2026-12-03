@@ -6,12 +6,14 @@
  * 48 créneaux de 30 min, 1 = Confort) et attribut optionnel `hors_gel`
  * (même format, 1 = Hors gel).
  *
- * Centre de l'anneau : température actuelle (attribut current_temperature)
- * + icône du préréglage (attribut preset_mode). Un clic ouvre le more-info
- * du climate. Les tuiles Confort / Réduit / Hors gel ouvrent le more-info de
- * l'entité de consigne associée. Le chauffe-eau (water_heater), affiché
- * entre l'anneau et la légende uniquement s'il est configuré, montre le logo
- * du chauffe-eau et l'icône du mode actif ; un clic ouvre son more-info.
+ * Centre de l'anneau : une maison contenant la température actuelle
+ * (attribut current_temperature) et l'icône du préréglage (preset_mode).
+ * Un clic sur la maison ouvre le more-info du climate. La température
+ * extérieure (sensor) est affichée sous la maison et ouvre son more-info.
+ *
+ * Les tuiles Confort / Réduit / Hors gel ouvrent le more-info de l'entité
+ * de consigne associée. Le chauffe-eau (water_heater) est affiché entre
+ * l'anneau et la légende s'il est configuré.
  *
  * Édition de la programmation : « Modifier » -> pinceau (Confort, Réduit,
  * Hors gel), clic / glissement sur l'anneau, « Enregistrer ».
@@ -21,7 +23,10 @@
  *   title / zone
  *   comfort_temp / reduced_temp / frost_temp
  *       (nombre, entity_id avec ou sans domaine, ou nom d'attribut)
+ *   outdoor_temp: sensor.xxx            (température extérieure)
  *   water_heater: water_heater.xxx
+ *   show_days / show_setpoints / show_legend / show_water_heater
+ *       (true par défaut ; false pour masquer)
  *   preset_icons: { "Nom du préréglage": "mdi:icone" }
  *   service: frisquet_connect.set_programmation
  *   confort_color / reduit_color / hors_gel_color
@@ -182,7 +187,7 @@ const CARD_STYLES = `
   .daytitle {
     text-align: center;
     font-weight: 600;
-    margin: 4px 0;
+    margin: 8px 0 4px;
   }
 
   .donutwrap {
@@ -204,6 +209,8 @@ const CARD_STYLES = `
     -webkit-user-select: none;
   }
 
+  /* Centre : la zone elle-même laisse passer les clics (peinture de l'anneau),
+     seuls la maison et la température extérieure sont cliquables. */
   .center {
     position: absolute;
     left: 50%;
@@ -211,25 +218,78 @@ const CARD_STYLES = `
     transform: translate(-50%, -50%);
     width: 38%;
     aspect-ratio: 1;
-    border-radius: 50%;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    cursor: pointer;
+    gap: 2px;
+    pointer-events: none;
   }
 
-  .center:active { background: rgba(127, 127, 127, 0.15); }
 
-  .center .temp {
-    font-size: 1.6em;
+
+  .house-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .house {
+    position: relative;
+    width: 78%;
+    aspect-ratio: 1;
+    cursor: pointer;
+    pointer-events: auto;
+  }
+
+  .house-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .house-content {
+    position: absolute;
+    left: 14%;
+    width: 72%;
+    top: 46%;
+    height: 48%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+  }
+
+  .house .temp {
+    font-size: 1.15em;
     font-weight: 600;
     white-space: nowrap;
+    line-height: 1.1;
   }
 
-  .center ha-icon {
-    --mdc-icon-size: 26px;
+  .house ha-icon {
+    --mdc-icon-size: 22px;
+    display: flex;
+  }
+
+
+  .outdoor {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 0.85em;
     color: var(--secondary-text-color);
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+  }
+
+  .outdoor ha-icon {
+    --mdc-icon-size: 16px;
+    display: flex;
   }
 
   .lbl { font-size: 12px; fill: var(--primary-text-color); }
@@ -381,7 +441,37 @@ class FrisquetDayCard extends HTMLElement {
         return 9;
     }
 
+    // Option d'affichage : vraie par défaut, fausse seulement si `false`.
+    _show(key) {
+        return this.config[key] !== false;
+    }
+
     // ------------------------------------------------------------- données
+    _dayLabel() {
+        const mode = this.config.day_label ?? "day";
+        if (mode === "none") return null;
+
+        const lang = this._hass?.locale?.language || "fr";
+        const now = new Date();
+        // Lundi de la semaine en cours, puis jour affiché
+        const monday = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() - ((now.getDay() + 6) % 7)
+        );
+        const date = new Date(
+            monday.getFullYear(),
+            monday.getMonth(),
+            monday.getDate() + this._day
+        );
+
+        const options =
+            mode === "day_date"
+                ? { weekday: "long", day: "2-digit", month: "long" }
+                : { weekday: "long" };
+        const text = date.toLocaleDateString(lang, options);
+        return text.charAt(0).toUpperCase() + text.slice(1);
+    }
 
     _getEntity() {
         return this._hass ? this._hass.states[this.config.entity] : null;
@@ -627,39 +717,44 @@ class FrisquetDayCard extends HTMLElement {
         const title = [this.config.title ?? "Programmation", zone].filter(Boolean).join(" - ");
         card.appendChild(createElement("div", "title", title));
 
-        // Onglets jours
-        const days = createElement("div", "days");
-        const today = todayIndex();
-        TAB_LABELS.forEach((label, i) => {
-            const classes = ["day"];
-            if (i === this._day) classes.push("active");
-            if (i === today) classes.push("today");
-            const btn = createElement("button", classes.join(" "), label);
-            btn.type = "button";
-            btn.title = DAY_NAMES[i];
-            btn.dataset.day = String(i);
-            days.appendChild(btn);
-        });
-        card.appendChild(days);
-
-        // Tuiles, de gauche à droite : Confort, Réduit, Hors gel
-        const modes = createElement("div", "modes");
-        modes.appendChild(
-            this._modeTile("confort", "mdi:sofa", this._temp("comfort_temp"), "CONFORT", this._tempEntityId("comfort_temp"))
-        );
-        modes.appendChild(
-            this._modeTile("reduit", "mdi:leaf", this._temp("reduced_temp"), "RÉDUIT", this._tempEntityId("reduced_temp"))
-        );
-        if (this._supportsHorsGel) {
-            modes.appendChild(
-                this._modeTile("horsgel", "mdi:snowflake", this._temp("frost_temp"), "HORS GEL", this._tempEntityId("frost_temp"))
-            );
+        // Onglets jours (masquables)
+        if (this._show("show_days")) {
+            const days = createElement("div", "days");
+            const today = todayIndex();
+            TAB_LABELS.forEach((label, i) => {
+                const classes = ["day"];
+                if (i === this._day) classes.push("active");
+                if (i === today) classes.push("today");
+                const btn = createElement("button", classes.join(" "), label);
+                btn.type = "button";
+                btn.title = DAY_NAMES[i];
+                btn.dataset.day = String(i);
+                days.appendChild(btn);
+            });
+            card.appendChild(days);
         }
-        card.appendChild(modes);
 
-        card.appendChild(createElement("div", "daytitle", DAY_NAMES[this._day]));
+        // Tuiles de consigne, de gauche à droite : Confort, Réduit, Hors gel (masquables)
+        if (this._show("show_setpoints")) {
+            const modes = createElement("div", "modes");
+            modes.appendChild(
+                this._modeTile("confort", "mdi:sofa", this._temp("comfort_temp"), "CONFORT", this._tempEntityId("comfort_temp"))
+            );
+            modes.appendChild(
+                this._modeTile("reduit", "mdi:leaf", this._temp("reduced_temp"), "RÉDUIT", this._tempEntityId("reduced_temp"))
+            );
+            if (this._supportsHorsGel) {
+                modes.appendChild(
+                    this._modeTile("horsgel", "mdi:snowflake", this._temp("frost_temp"), "HORS GEL", this._tempEntityId("frost_temp"))
+                );
+            }
+            card.appendChild(modes);
+        }
 
-        // Anneau + centre (température actuelle et préréglage)
+        const dayLabel = this._dayLabel();
+        if (dayLabel) card.appendChild(createElement("div", "daytitle", dayLabel));
+
+        // Anneau + centre (maison : température actuelle et préréglage)
         const wrap = createElement("div", "donutwrap");
         const svgHolder = createElement("div");
         svgHolder.innerHTML =
@@ -669,16 +764,23 @@ class FrisquetDayCard extends HTMLElement {
         wrap.appendChild(this._createCenter(stateObject));
         card.appendChild(wrap);
 
-        // Chauffe-eau : seulement s'il est configuré, au-dessus de la légende
-        const water = this._createWaterHeater();
-        if (water) {
-            const row = createElement("div", "waterrow");
-            row.appendChild(water);
-            card.appendChild(row);
+        // Chauffe-eau : seulement s'il est configuré et affiché
+        if (this._show("show_water_heater")) {
+            const water = this._createWaterHeater();
+            if (water) {
+                const row = createElement("div", "waterrow");
+                row.appendChild(water);
+                card.appendChild(row);
+            }
         }
 
-        card.appendChild(this._createLegend());
-        card.appendChild(this._createActions());
+        // Légende (masquable)
+        if (this._show("show_legend")) {
+            card.appendChild(this._createLegend());
+        }
+
+        const actions = this._createActions();
+        if (actions) card.appendChild(actions);
 
         this._setContent(card);
         this._wireEvents();
@@ -717,10 +819,19 @@ class FrisquetDayCard extends HTMLElement {
 
     _createCenter(stateObject) {
         const center = createElement("div", "center");
-        center.title = "Détails du thermostat";
 
+        // Maison contenant la température actuelle et l'icône du préréglage
+        const house = createElement("div", "house");
+        house.title = "Détails du thermostat";
+        house.innerHTML =
+            `<svg viewBox="0 0 100 100" class="house-bg">` +
+            `<path d="M6 42 L50 10 L94 42 L86 42 L86 92 L14 92 L14 42 Z" ` +
+            `fill="rgba(127,127,127,0.12)" stroke="var(--secondary-text-color)" ` +
+            `stroke-width="3" stroke-linejoin="round"/></svg>`;
+
+        const content = createElement("div", "house-content");
         const current = parseFloat(stateObject.attributes?.current_temperature);
-        center.appendChild(createElement("span", "temp", this._fmtTemp(current)));
+        content.appendChild(createElement("span", "temp", this._fmtTemp(current)));
 
         const preset = stateObject.attributes?.preset_mode;
         const icon = this._presetIcon(preset);
@@ -729,10 +840,27 @@ class FrisquetDayCard extends HTMLElement {
             ic.setAttribute("icon", icon);
             ic.title = String(preset);
             ic.style.color = this._climateColor(stateObject);
-            center.appendChild(ic);
+            content.appendChild(ic);
+        }
+        house.appendChild(content);
+        house.addEventListener("click", () => this._moreInfo(this.config.entity));
+        center.appendChild(house);
+
+        // Température extérieure, en dehors de la maison
+        if (this.config.outdoor_temp) {
+            const outdoor = createElement("div", "outdoor");
+            outdoor.title = "Température extérieure";
+            const ic = document.createElement("ha-icon");
+            ic.setAttribute("icon", "mdi:thermometer");
+            outdoor.appendChild(ic);
+            outdoor.appendChild(
+                document.createTextNode(this._fmtTemp(this._temp("outdoor_temp")))
+            );
+            const outId = this._tempEntityId("outdoor_temp");
+            if (outId) outdoor.addEventListener("click", () => this._moreInfo(outId));
+            center.appendChild(outdoor);
         }
 
-        center.addEventListener("click", () => this._moreInfo(this.config.entity));
         return center;
     }
 
@@ -839,7 +967,7 @@ class FrisquetDayCard extends HTMLElement {
                     "Choisissez un pinceau · cliquez ou glissez sur l'anneau (30 min)"
                 )
             );
-        } else {
+        } else if (this._show("show_edit_button")) {
             const edit = createElement("button", "btn edit", "Modifier");
             edit.id = "btn-edit";
             edit.type = "button";
@@ -851,7 +979,7 @@ class FrisquetDayCard extends HTMLElement {
                 createElement("div", `status ${this._status.ok ? "ok" : "err"}`, this._status.text)
             );
         }
-
+        if (!actions.childNodes.length) return null;
         return actions;
     }
 
@@ -1049,7 +1177,14 @@ const EDITOR_LABELS = {
     comfort_temp: "Consigne Confort",
     reduced_temp: "Consigne Réduit",
     frost_temp: "Consigne Hors gel",
+    day_label: "Affichage du jour",
+    show_edit_button: "Afficher le bouton Modifier",
+    outdoor_temp: "Température extérieure (sensor)",
     water_heater: "Chauffe-eau (water_heater)",
+    show_days: "Afficher les jours de la semaine",
+    show_setpoints: "Afficher les pastilles de consigne",
+    show_legend: "Afficher la légende",
+    show_water_heater: "Afficher le chauffe-eau",
     //service: "Service d'enregistrement",
     confort_color: "Couleur Confort",
     reduit_color: "Couleur Réduit",
@@ -1073,11 +1208,39 @@ const EDITOR_SCHEMA = [
     { name: "comfort_temp", selector: TEMP_SELECTOR },
     { name: "reduced_temp", selector: TEMP_SELECTOR },
     { name: "frost_temp", selector: TEMP_SELECTOR },
+    { name: "outdoor_temp", selector: { entity: { domain: "sensor" } } },
     { name: "water_heater", selector: { entity: { domain: "water_heater" } } },
     {
         type: "expandable",
         name: "",
-        title: "Avancé",
+        title: "Affichage",
+
+        expanded: true,
+        schema: [
+            { name: "show_days", selector: { boolean: {} } },
+            { name: "show_setpoints", selector: { boolean: {} } },
+            { name: "show_legend", selector: { boolean: {} } },
+            { name: "show_water_heater", selector: { boolean: {} } },
+        ],
+    },
+    {
+        name: "day_label",
+        selector: {
+            select: {
+                mode: "dropdown",
+                options: [
+                    { value: "none", label: "Masquer le jour" },
+                    { value: "day", label: "Jour (ex : Jeudi)" },
+                    { value: "day_date", label: "Jour + date (ex : Jeudi 03 décembre)" },
+                ],
+            },
+        },
+    },
+    { name: "show_edit_button", selector: { boolean: {} } },
+    {
+        type: "expandable",
+        name: "",
+        title: "Couleurs",
         schema: [
             //{ name: "service", selector: { text: {} } },
             { name: "confort_color", selector: { text: {} } },
@@ -1092,8 +1255,22 @@ const EDITOR_HELPERS = {
     confort_color: "Couleur CSS : #ff9800, orange, rgb(255,152,0) ou var(--...). Défaut : #ff5252",
     reduit_color: "Couleur CSS. Défaut : #42a5f5",
     hors_gel_color: "Couleur CSS. Défaut : #90a4ae",
+    outdoor_temp: "Optionnel : affichée sous la maison au centre du disque",
     water_heater: "Optionnel : affiché au-dessus de la légende",
     frost_temp: "Optionnel : n'apparaît que si l'entité expose hors_gel",
+    show_days: "Masque la rangée L M M J V S D",
+    day_label: "Texte affiché au-dessus du disque",
+    show_setpoints: "Masque les pastilles Confort / Réduit / Hors gel",
+};
+
+// Valeurs par défaut des options d'affichage (vraies tant qu'elles ne sont pas décochées).
+const EDITOR_DEFAULTS = {
+    show_days: true,
+    show_setpoints: true,
+    show_legend: true,
+    show_water_heater: true,
+    show_edit_button: true,
+    day_label: "day",
 };
 
 class FrisquetDayCardEditor extends HTMLElement {
@@ -1132,7 +1309,7 @@ class FrisquetDayCardEditor extends HTMLElement {
         }
         this._form.hass = this._hass;
         this._form.schema = EDITOR_SCHEMA;
-        this._form.data = this._config || {};
+        this._form.data = { ...EDITOR_DEFAULTS, ...(this._config || {}) };
     }
 
 }
