@@ -708,6 +708,14 @@ class FrisquetDayCard extends HTMLElement {
             : this._mergedSlots(programmation, horsGel, this._day);
 
         const card = createElement("ha-card");
+        const scale = Number(this.config.card_scale) || 100;
+        if (scale !== 100) {
+            card.style.transform = `scale(${scale / 100})`;
+            card.style.transformOrigin = "top center";
+        }
+        if (scale !== 100) {
+            card.style.height = `${10000 / scale}%`;
+        }
         card.style.setProperty("--frisquet-confort-color", colors.confort);
         card.style.setProperty("--frisquet-reduit-color", colors.reduit);
         card.style.setProperty("--frisquet-horsgel-color", colors.horsGel);
@@ -1188,6 +1196,7 @@ const EDITOR_LABELS = {
     //service: "Service d'enregistrement",
     confort_color: "Couleur Confort",
     reduit_color: "Couleur Réduit",
+    card_scale: "Taille de la carte (%)",
     hors_gel_color: "Couleur Hors gel",
 };
 
@@ -1218,6 +1227,18 @@ const EDITOR_SCHEMA = [
         expanded: true,
         schema: [
             { name: "show_days", selector: { boolean: {} } },
+            {
+                name: "card_scale",
+                selector: {
+                    number: {
+                        min: 20,
+                        max: 200,
+                        step: 5,
+                        unit: "%",
+                        mode: "slider",
+                    },
+                },
+            },
             { name: "show_setpoints", selector: { boolean: {} } },
             { name: "show_legend", selector: { boolean: {} } },
             { name: "show_water_heater", selector: { boolean: {} } },
@@ -1258,6 +1279,7 @@ const EDITOR_HELPERS = {
     outdoor_temp: "Optionnel : affichée sous la maison au centre du disque",
     water_heater: "Optionnel : affiché au-dessus de la légende",
     frost_temp: "Optionnel : n'apparaît que si l'entité expose hors_gel",
+    card_scale: "Échelle du contenu de la carte (100 % = taille normale)",
     show_days: "Masque la rangée L M M J V S D",
     day_label: "Texte affiché au-dessus du disque",
     show_setpoints: "Masque les pastilles Confort / Réduit / Hors gel",
@@ -1266,6 +1288,7 @@ const EDITOR_HELPERS = {
 // Valeurs par défaut des options d'affichage (vraies tant qu'elles ne sont pas décochées).
 const EDITOR_DEFAULTS = {
     show_days: true,
+    card_scale: 100,
     show_setpoints: true,
     show_legend: true,
     show_water_heater: true,
