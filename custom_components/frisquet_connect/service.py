@@ -20,6 +20,7 @@ Installation (3 fichiers / ajouts) :
            hass.services.async_remove(DOMAIN, "set_programmation")
 """
 
+import asyncio
 import json
 import logging
 
@@ -42,6 +43,15 @@ _HEADERS = {
     "Content-Type": "application/json",
     "User-Agent": "okhttp/4.12.0",
 }
+
+
+def get_order_lock(coordinator) -> asyncio.Lock:
+    """Un verrou par coordinator (donc par chaudière) pour sérialiser les ordres."""
+    lock = getattr(coordinator, "order_lock", None)
+    if lock is None:
+        lock = coordinator.order_lock = asyncio.Lock()
+    return lock
+
 
 PROGRAMMATION_SCHEMA = vol.Schema({
     vol.Required("entity_id"): str,
@@ -78,51 +88,56 @@ async def _post_ordre(url: str, order: list) -> int:
         async with session.post(url, headers=_HEADERS, json=order) as resp:
             body = await resp.text()
             if resp.status not in (200, 201):
-                _LOGGER.error("Frisquet ordre refusé (HTTP %s) : %s", resp.status, body)
+                _LOGGER.error(
+                    "Frisquet ordre refusé (HTTP %s) : %s", resp.status, body)
             return resp.status
 
 
 async def async_send_order(hass: HomeAssistant, entry, coordinator, zone_key: str, order: list) -> None:
     """Envoie une liste d'ordres à l'API Frisquet pour une zone.
 
+    Les ordres sont sérialisés par un verrou partagé avec climate.py et
+    water_heater.py : on attend que l'ordre précédent soit confirmé.
     Ré-authentifie une fois si le token a expiré et lève HomeAssistantError
     si l'API refuse l'ordre.
     """
-    zone_data = (coordinator.data or {}).get(zone_key) or {}
-    identifiant_chaudiere = zone_data.get("identifiant_chaudiere")
-    token = zone_data.get("token")
-    if not (identifiant_chaudiere and token):
-        raise HomeAssistantError(
-            "Token / identifiants absents des données du coordinator"
-        )
+    async with get_order_lock(coordinator):
+        zone_data = (coordinator.data or {}).get(zone_key) or {}
+        identifiant_chaudiere = zone_data.get("identifiant_chaudiere")
+        token = zone_data.get("token")
+        if not (identifiant_chaudiere and token):
+            raise HomeAssistantError(
+                "Token / identifiants absents des données du coordinator"
+            )
 
-    url = f"{ORDER_API}{identifiant_chaudiere}?token={token}"
-    _LOGGER.debug("Envoi ordre %s", [o["cle"] for o in order])
-    status = await _post_ordre(url, order)
-
-    # Token expiré -> ré-authentification puis nouvel essai.
-    if status in (401, 403):
-        _LOGGER.info("Token Frisquet expiré, ré-authentification")
-        from .frisquetAPI import FrisquetGetInfo  # import tardif
-        api = FrisquetGetInfo(hass, entry.data)
-        auth = await api.api_auth(
-            entry.data.get("email"), entry.data.get("password")
-        )
-        token = auth.get("token")
-        if not token:
-            raise HomeAssistantError("Ré-authentification Frisquet échouée")
-        # Rafraîchir le token dans le coordinator.
-        for key in ("zone1", "zone2", "zone3"):
-            if key in coordinator.data:
-                coordinator.data[key]["token"] = token
-        coordinator.data["token"] = token
         url = f"{ORDER_API}{identifiant_chaudiere}?token={token}"
+        _LOGGER.debug("Envoi ordre %s", [o["cle"] for o in order])
         status = await _post_ordre(url, order)
 
-    if status not in (200, 201):
-        raise HomeAssistantError(
-            f"Envoi refusé par l'API Frisquet (HTTP {status})"
-        )
+        # Token expiré -> ré-authentification puis nouvel essai.
+        if status in (401, 403):
+            _LOGGER.info("Token Frisquet expiré, ré-authentification")
+            from .frisquetAPI import FrisquetGetInfo  # import tardif
+            api = FrisquetGetInfo(hass, entry.data)
+            auth = await api.api_auth(
+                entry.data.get("email"), entry.data.get("password")
+            )
+            token = auth.get("token")
+            if not token:
+                raise HomeAssistantError(
+                    "Ré-authentification Frisquet échouée")
+            # Rafraîchir le token dans le coordinator.
+            for key in ("zone1", "zone2", "zone3"):
+                if key in coordinator.data:
+                    coordinator.data[key]["token"] = token
+            coordinator.data["token"] = token
+            url = f"{ORDER_API}{identifiant_chaudiere}?token={token}"
+            status = await _post_ordre(url, order)
+
+        if status not in (200, 201):
+            raise HomeAssistantError(
+                f"Envoi refusé par l'API Frisquet (HTTP {status})"
+            )
 
 
 def _resolve_zone(hass: HomeAssistant, entity_id: str):
@@ -164,11 +179,13 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         data = PROGRAMMATION_SCHEMA(dict(call.data))
         entity_id = data["entity_id"]
         programmation = _normalize(data["programmation"])
-        entry, coordinator, zone_key, zone_data = _resolve_zone(hass, entity_id)
+        entry, coordinator, zone_key, zone_data = _resolve_zone(
+            hass, entity_id)
 
         zone_identifiant = zone_data.get("identifiant")  # ex. "Z1"
         if not zone_identifiant:
-            raise HomeAssistantError(f"Identifiant de zone absent pour {entity_id}")
+            raise HomeAssistantError(
+                f"Identifiant de zone absent pour {entity_id}")
 
         # 3. L'ordre PROGRAMME_{zone} : la valeur est le JSON sérialisé
         #    de la liste des jours (comme le fait l'app Android).
@@ -189,7 +206,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
     async def handle_set_hors_gel(call: ServiceCall) -> None:
         data = HORS_GEL_SCHEMA(dict(call.data))
-        _entry, coordinator, zone_key, _zone_data = _resolve_zone(hass, data["entity_id"])
+        _entry, coordinator, zone_key, _zone_data = _resolve_zone(
+            hass, data["entity_id"])
         hors_gel = getattr(coordinator, "frisquet_hors_gel", None)
         if hors_gel is None:
             raise HomeAssistantError("Plages Hors gel non initialisées")

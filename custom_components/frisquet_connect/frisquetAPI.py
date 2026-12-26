@@ -8,8 +8,10 @@ from .const import AUTH_API, API_URL
 
 _LOGGER = logging.getLogger(__name__)
 
+
 class FrisquetAuthError(Exception):
     """Erreur d'authentification."""
+
 
 class FrisquetApiError(Exception):
     """Erreur API générique."""
@@ -68,20 +70,22 @@ class FrisquetGetInfo:
         # --- Récupération du token ---
         # priorité
         token = self.data.get("token") or data.get("token")
-        identifiant = self.data.get("identifiant_chaudiere") or data.get("identifiant_chaudiere")
+        identifiant = self.data.get(
+            "identifiant_chaudiere") or data.get("identifiant_chaudiere")
 
         # fallback : token persisté UNIQUEMENT au premier run
         if not token and not retry:
             token = entry.data.get("token") if entry else None
-            identifiant = entry.data.get("identifiant_chaudiere") if entry else None
+            identifiant = entry.data.get(
+                "identifiant_chaudiere") if entry else None
 
         # --- Récupération des credentials ---
         email = entry.data.get("email") if entry else data.get("email")
         password = entry.data.get(
             "password") if entry else data.get("password")
 
-         # --- Récupération de l'identifiant chaudiere ---
-        #identifiant = None
+        # --- Récupération de l'identifiant chaudiere ---
+        # identifiant = None
         if "sites" in data and site in data["sites"] is not None:
             identifiant = data["sites"][site].get("identifiant_chaudiere")
         elif "identifiant_chaudiere" in data is not None:
@@ -115,9 +119,9 @@ class FrisquetGetInfo:
 
         # ID Chaufière
 
-        #if auth_json_reply == None:
+        # if auth_json_reply == None:
         #    auth_json_reply = await self.api_auth(email, password)
-        #identifiant = auth_json_reply["utilisateur"]["sites"][site]["identifiant_chaudiere"]
+        # identifiant = auth_json_reply["utilisateur"]["sites"][site]["identifiant_chaudiere"]
 
         if not identifiant:
             raise Exception(
@@ -222,7 +226,6 @@ class FrisquetGetInfo:
                 modes[nom] = m.get("id")
             self.data["modes_ecs_"] = modes
 
-
             # --- Vérification pour exécuter le bloc conso une seule fois par jour à partir de 6h00 ---
             now = datetime.datetime.now()
             last_conso_run = self.data.get("last_conso_run")
@@ -231,7 +234,6 @@ class FrisquetGetInfo:
             if last_conso_run is None or (
                 now.date() != last_conso_run.date() and now.hour >= 6
             ):
-
 
                 # conso (inchangé, mais il faut écrire dans zone1 si elle existe)
                 try:
@@ -268,6 +270,12 @@ class FrisquetGetInfo:
     def generer_Appid_random(self, longueur=22):
         caracteres = string.ascii_letters + string.digits
         return ''.join(random.choice(caracteres) for _ in range(longueur))
+
+    def set_cached_vacances(self, values: dict):
+        """Met à jour le bloc « vacances » dans le cache après un ordre."""
+        for cache in (self.data, self.previousdata):
+            if cache:
+                cache.setdefault("vacances", {}).update(values)
 
     def set_cached_value(self, zone_key, key, value):
         """Met à jour une valeur de zone dans le cache (après un ordre envoyé).

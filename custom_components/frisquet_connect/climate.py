@@ -4,7 +4,15 @@ import logging
 from zoneinfo import ZoneInfo
 import aiohttp  # type: ignore
 import asyncio
-
+from datetime import datetime, timedelta
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.util import dt as dt_util
+from .vacances import (
+    async_cancel_vacances,
+    async_send_vacances,
+    build_timestamps,
+)
+from .service import async_send_order
 from homeassistant.components.climate.const import (
     ClimateEntityFeature,
     HVACMode,
@@ -36,7 +44,12 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from datetime import datetime
 import time
+from homeassistant.components import persistent_notification
+from homeassistant.exceptions import HomeAssistantError
+# async_send_order seulement si déjà importé
+from .service import async_send_order, get_order_lock
 
+ORDER_CONFIRM_TIMEOUT = 60  # secondes d'attente d'ORDRE_OK
 
 # from .sensor import FrisquetThermometer
 _LOGGER = logging.getLogger(__name__)
@@ -93,6 +106,7 @@ class FrisquetConnectEntity(ClimateEntity, CoordinatorEntity):
         self.idx = idx
         self.site = site
         self.coordinator = coordinator
+        self._entry = config_entry
         # self.sites = config_entry.data["zone1"]["sites"]
         self.tz = coordinator.data["timezone"]
         # _LOGGER.debug("Init Entity='%s'", self.coordinator.data[self.idx] )
@@ -254,59 +268,130 @@ class FrisquetConnectEntity(ClimateEntity, CoordinatorEntity):
         _LOGGER.debug("async_set_preset_mode requested: %s", preset_mode)
         _LOGGER.debug("async_set_preset_mode current %s",
                       self._attr_preset_mode)
+
+        # --- Activation du mode vacances (validation des dates incluse) ---
+        if preset_mode == "vacances":
+            await self._async_activate_vacances()
+            return
+
+        # --- Sortie du mode vacances (en cours ou programmé) ---
+        vac = self.coordinator.data.get("vacances") or {}
+        if vac.get("MODE_VACANCES") is True or vac.get("DATE_DEP_VACANCES"):
+            await self._async_cancel_vacances()
+
+        _key = None
+        mode = None
+
         if self.coordinator.data[self.idx]["SELECTEUR"] != 5:  # on repasse en auto
-            mode = int(5)
-            _key = "SELECTEUR_Z"+str(self.coordinator.data[self.idx]["numero"])
-            await self.OrderToFrisquestAPI(_key, mode)
+            _auto_key = "SELECTEUR_Z" + \
+                str(self.coordinator.data[self.idx]["numero"])
+            await self.OrderToFrisquestAPI(_auto_key, 5)
 
         # on desactive le boost
-        if self.coordinator.data[self.idx]["ACTIVITE_BOOST"] == True and preset_mode != 'Boost':
-            mode = int(0)
-            _key = "ACTIVITE_BOOST_Z" + \
+        if self.coordinator.data[self.idx]["ACTIVITE_BOOST"] == True and preset_mode != 'boost':
+            _boost_key = "ACTIVITE_BOOST_Z" + \
                 str(self.coordinator.data[self.idx]["numero"])
-            await self.OrderToFrisquestAPI(_key, mode)
+            await self.OrderToFrisquestAPI(_boost_key, 0)
+
+        numero = str(self.coordinator.data[self.idx]["numero"])
 
         if preset_mode == 'reduit_permanent':
-            mode = int(7)
-            _key = "SELECTEUR_Z"+str(self.coordinator.data[self.idx]["numero"])
-            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_RED"]/10
+            mode = 7
+            _key = "SELECTEUR_Z" + numero
+            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_RED"] / 10
 
         elif preset_mode == 'confort_permanent':
-            mode = int(6)
-            _key = "SELECTEUR_Z"+str(self.coordinator.data[self.idx]["numero"])
-            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_CONF"]/10
+            mode = 6
+            _key = "SELECTEUR_Z" + numero
+            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_CONF"] / 10
 
         elif preset_mode == 'reduit':
-            mode = int(7)
+            mode = 7
             _key = "MODE_DERO"
-            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_RED"]/10
+            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_RED"] / 10
 
         elif preset_mode == 'comfort':
-            mode = int(6)
+            mode = 6
             _key = "MODE_DERO"
-            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_CONF"]/10
+            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_CONF"] / 10
+
         elif preset_mode == 'hors_gel':
-            mode = int(8)
-            _key = "SELECTEUR_Z"+str(self.coordinator.data[self.idx]["numero"])
-            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_HG"]/10
+            mode = 8
+            _key = "SELECTEUR_Z" + numero
+            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_HG"] / 10
 
         elif preset_mode == 'boost':
-            mode = int(1)
-            _key = "ACTIVITE_BOOST_Z" + \
-                str(self.coordinator.data[self.idx]["numero"])
-            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_CONF"]/10
+            mode = 1
+            _key = "ACTIVITE_BOOST_Z" + numero
+            self._attr_native_target_temperature = self.coordinator.data[self.idx]["CONS_CONF"] / 10
 
-        if _key == "MODE_DERO" or preset_mode == 'confort_permanent' or preset_mode == 'confort_permanent' or preset_mode == 'hors_gel':
+        if _key is None:
+            _LOGGER.warning("Preset non géré : %s", preset_mode)
+            return
+
+        if _key == "MODE_DERO" or preset_mode in ('confort_permanent', 'hors_gel'):
             self.hvac_mode = self.modeFrisquetToHVAC(
-                0, True, preset_mode, self.coordinator.data[self.idx]["CAMB"]/10, self._attr_native_target_temperature)
+                0, True, preset_mode,
+                self.coordinator.data[self.idx]["CAMB"] / 10,
+                self._attr_native_target_temperature)
         else:
             self.hvac_mode = self.modeFrisquetToHVAC(
-                0, self.coordinator.data[self.idx]["DERO"], preset_mode, self.coordinator.data[self.idx]["CAMB"]/10, self._attr_native_target_temperature)
+                0, self.coordinator.data[self.idx]["DERO"], preset_mode,
+                self.coordinator.data[self.idx]["CAMB"] / 10,
+                self._attr_native_target_temperature)
 
         self._attr_preset_mode = preset_mode
         self.async_write_ha_state()
         await self.OrderToFrisquestAPI(_key, mode)
-        # asyncio.run(self.websocket_confirmation)
+
+    def _validate_vacances_dates(self):
+        """Vérifie que départ et retour existent et que le retour est dans le futur."""
+        dates = getattr(self.coordinator, "vacation_dates", {})
+        start, end = dates.get("start"), dates.get("end")
+        now = dt_util.now()
+        if start is None or end is None:
+            raise ServiceValidationError(
+                "Renseignez la date de départ et la date de retour avant d'activer le mode vacances."
+            )
+        if end <= now:
+            raise ServiceValidationError(
+                "La date de retour est dans le passé.")
+        if end <= start:
+            raise ServiceValidationError(
+                "La date de retour doit être postérieure au départ.")
+        return start, end
+
+    async def _async_send_vacances(self, dep: int, ret: int) -> None:
+        """Envoie départ et retour en un seul POST (0/0 = annulation)."""
+        orders = [
+            {"cle": "DATE_DEP_VACANCES", "valeur": str(int(dep))},
+            {"cle": "DATE_RET_VACANCES", "valeur": str(int(ret))},
+        ]
+        await async_send_order(
+            self.hass, self._entry, self.coordinator, self.idx, orders
+        )
+        now_ts = time.time()
+        values = {
+            "MODE_VACANCES": dep != 0 and dep <= now_ts < ret,
+            "DATE_DEP_VACANCES": dep,
+            "DATE_RET_VACANCES": ret,
+        }
+
+        self.coordinator.data.setdefault("vacances", {}).update(values)
+        api = getattr(self.coordinator, "frisquet_api", None)
+        if api is not None:
+            api.set_cached_vacances(values)
+        self.coordinator.async_update_listeners()
+
+    async def _async_activate_vacances(self) -> None:
+        dep, ret = build_timestamps(self.coordinator)
+        await async_send_vacances(
+            self.hass, self._entry, self.coordinator, dep, ret
+        )
+        self._handle_coordinator_update()
+
+    async def _async_cancel_vacances(self) -> None:
+        await async_cancel_vacances(self.hass, self._entry, self.coordinator)
 
     def DefineavAilablePresetmodes(self, boost: bool):
         _LOGGER.debug("defineaavailPresetMode")
@@ -315,12 +400,24 @@ class FrisquetConnectEntity(ClimateEntity, CoordinatorEntity):
         else:
             return [PRESET_COMFORT, PRESET_MODE.PRESET_REDUIT, PRESET_MODE.PRESET_HG, PRESET_MODE.PRESET_REDUITP, PRESET_MODE.PRESET_COMFORTP, PRESET_MODE.PRESET_VAC]
 
+    def _vacances_actives(self) -> bool:
+        """Vacances en cours : drapeau API ou dates (départ <= maintenant < retour)."""
+        vac = self.coordinator.data.get("vacances") or {}
+        if vac.get("MODE_VACANCES") is True:
+            return True
+        dep = vac.get("DATE_DEP_VACANCES") or 0
+        ret = vac.get("DATE_RET_VACANCES") or 0
+        try:
+            return 0 < int(dep) <= time.time() < int(ret)
+        except (TypeError, ValueError):
+            return False
+
     def defPreset(self, selecteur, mode, BOOST, Dero):
         _LOGGER.debug("defPreset selecteur: %s mode: %s BOOST: %s Dero: %s",
                       selecteur, mode, BOOST, Dero)
         # if BOOST == True:
         #    return  PRESET_BOOST
-        if self.coordinator.data["vacances"]["MODE_VACANCES"] == True:
+        if self._vacances_actives():
             return "vacances"
         if Dero == True:
             if selecteur == 5 and mode == 7:
@@ -394,42 +491,39 @@ class FrisquetConnectEntity(ClimateEntity, CoordinatorEntity):
             else:
                 pass
 
-    async def websocket_confirmation(self):
-        _session = async_get_clientsession(self.hass)
-
-        uri = WS_API+"?token="+self.token+"&identifiant_chaudiere=" + \
-            self.IDchaudiere  # Remplacez par l'URI de votre WebSocket
-        _LOGGER.debug("In websocket_confirmation with url : '%s", uri)
+    async def websocket_confirmation(self, timeout: int = ORDER_CONFIRM_TIMEOUT) -> bool:
+        session = async_get_clientsession(self.hass)
+        uri = f"{WS_API}?token={self.token}&identifiant_chaudiere={self.IDchaudiere}"
+        _LOGGER.debug("In websocket_confirmation with url %s", uri)
         try:
-            async with _session.ws_connect(uri) as ws:
-                await ws.send_json({"type": "ORDRE_EN_ATTENTE"})
-                _LOGGER.debug("In websocket_confirmation order sent")
-                async for msg in ws:
-                    if msg.type == aiohttp.WSMsgType.TEXT:
-
-                        _LOGGER.debug("Message reçu : %s", msg.data)
-
-                        try:
-                            data = msg.json()
-                        except Exception:
-                            _LOGGER.debug("WebSocket non JSON : %s", msg.data)
-                            continue
-
-                        msg_type = data.get("type")
-
-                        if msg_type == "ORDRE_OK":
-                            _LOGGER.debug("ORDRE_OK")
-                            break
-                        if msg_type == "ORDRE_EN_ATTENTE":
-                            _LOGGER.debug("ORDRE_EN_ATTENTE")
-                            continue
-
-                    elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                        # Newood Add:
-                        _LOGGER.debug("WebSocket closed/error")
-                        break
+            async with asyncio.timeout(timeout):
+                async with session.ws_connect(uri) as ws:
+                    await ws.send_json({"type": "ORDRE_EN_ATTENTE"})
+                    async for msg in ws:
+                        if msg.type == aiohttp.WSMsgType.TEXT:
+                            try:
+                                data = msg.json()
+                            except Exception:
+                                _LOGGER.debug(
+                                    "WebSocket non JSON : %s", msg.data)
+                                continue
+                            msg_type = data.get("type") if isinstance(
+                                data, dict) else None
+                            if msg_type == "ORDRE_OK":
+                                _LOGGER.debug("ORDRE_OK reçu")
+                                return True
+                            if msg_type == "ORDRE_EN_ATTENTE":
+                                _LOGGER.debug("ORDRE_EN_ATTENTE")
+                                continue
+                        elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                            _LOGGER.warning(
+                                "WebSocket Frisquet fermé avant ORDRE_OK")
+                            return False
+        except TimeoutError:
+            _LOGGER.warning("Pas d'ORDRE_OK de Frisquet après %s s", timeout)
         except Exception as e:
-            _LOGGER.error("Erreur dans websocket_confirmation : %s", e)
+            _LOGGER.warning("Erreur WebSocket Frisquet : %s", e)
+        return False
 
     def _reflect_order(self, key: str, valeur: int) -> None:
         """Reporte un ordre accepté dans les données du coordinator.
@@ -456,6 +550,11 @@ class FrisquetConnectEntity(ClimateEntity, CoordinatorEntity):
             valeurs = {key.rsplit("_Z", 1)[0]: valeur}
         elif key.startswith("ACTIVITE_BOOST_Z"):
             valeurs = {"ACTIVITE_BOOST": valeur == 1}
+        elif key == "DATE_DEP_VACANCES":
+            self.coordinator.data.setdefault("vacances", {})["MODE_VACANCES"] = (
+                valeur != 0 and valeur <= time.time()
+            )
+            return
         if not valeurs:
             return
         api = getattr(self.coordinator, "frisquet_api", None)
@@ -470,38 +569,71 @@ class FrisquetConnectEntity(ClimateEntity, CoordinatorEntity):
             idx = "zone1"
         else:
             idx = self.idx
-        _session = aiohttp.ClientSession(headers="")
-        _IDChaudiere = self.IDchaudiere
-        _LOGGER.debug("In OrderToFrisquestAPI IDChaudiere :'%s", _IDChaudiere)
-        _url = ORDER_API+_IDChaudiere+"?token="+self.token
-        _LOGGER.debug("In OrderToFrisquestAPI with url :'%s", _url)
-        json_data = [
-            {
-                "cle": key,
-                "valeur": str(int(valeur))
+
+        lock = get_order_lock(self.coordinator)
+        await lock.acquire()  # attend la confirmation de l'ordre précédent
+        transferred = False
+        try:
+            session = async_get_clientsession(self.hass)
+            url = f"{ORDER_API}{self.IDchaudiere}?token={self.token}"
+            payload = [{"cle": key, "valeur": str(int(valeur))}]
+            headers = {
+                "Accept-Language": "FR",
+                "Android-Version": "2.8.4",
+                "Content-Type": "application/json; charset=UTF-8",
+                "User-Agent": "okhttp/4.12.0",
             }
-        ]
-        headers = {
-            'Accept-Language': 'FR',
-            'Android-Version': '2.8.1',
-            'Content-Type': 'application/json; charset=UTF-8',
-            'Content-Length': str(len(str(json_data))),
-            'Host': 'fcutappli.frisquet.com',
-            'Connection': 'Keep-Alive',
-            'Accept-Encoding': 'gzip',
-            'User-Agent': 'okhttp/4.12.0'
+            _LOGGER.debug("OrderToFrisquestAPI %s", payload)
+            async with session.post(url, headers=headers, json=payload) as resp:
+                status = resp.status
+                body = await resp.text()
+            _LOGGER.debug("OrderToFrisquestAPI resp %s %s", status, body)
 
-        }
+            if status not in (200, 201):
+                _LOGGER.warning(
+                    "Ordre %s=%s refusé par Frisquet (HTTP %s) : %s",
+                    key, valeur, status, body,
+                )
+                await FrisquetConnectEntity._resync_after_failure(self)
+                raise HomeAssistantError(
+                    f"Ordre {key} refusé par l'API Frisquet (HTTP {status})"
+                )
 
-        _LOGGER.debug("In OrderToFrisquestAPI call header :'%s", headers)
-        _LOGGER.debug("In OrderToFrisquestAPI call :'%s", json_data)
-        async with await _session.post(url=_url, headers=headers, json=json_data) as resp:
-            json_data = await resp.json()
-            _LOGGER.debug("In OrderToFrisquestAPI resp :'%s", json_data)
-            await _session.close()
             self.TimeLastOrder = time.time()
-            # water_heater.py appelle aussi cette méthode avec sa propre instance.
-            if resp.status in (200, 201) and isinstance(self, FrisquetConnectEntity):
+            if isinstance(self, FrisquetConnectEntity):
                 self._reflect_order(key, int(valeur))
 
-        asyncio.create_task(FrisquetConnectEntity.websocket_confirmation(self))
+            # la tâche de fond libère le verrou une fois ORDRE_OK reçu ou le délai écoulé
+            self.hass.async_create_task(
+                FrisquetConnectEntity._confirm_and_release(
+                    self, key, valeur, lock)
+            )
+            transferred = True
+        finally:
+            if not transferred:
+                lock.release()
+
+    async def _confirm_and_release(self, key, valeur, lock):
+        try:
+            if await FrisquetConnectEntity.websocket_confirmation(self):
+                return
+            msg = (
+                f"L'ordre {key}={valeur} n'a pas été confirmé par la chaudière "
+                f"(pas d'ORDRE_OK sous {ORDER_CONFIRM_TIMEOUT} s). "
+                "L'état affiché va être resynchronisé avec Frisquet."
+            )
+            _LOGGER.warning(msg)
+            persistent_notification.async_create(
+                self.hass, msg, title="Frisquet Connect",
+                notification_id=f"frisquet_order_{key}",
+            )
+            await FrisquetConnectEntity._resync_after_failure(self)
+        finally:
+            lock.release()
+
+    async def _resync_after_failure(self):
+        """Invalide le cache de 15 min et relit l'état réel de la chaudière."""
+        api = getattr(self.coordinator, "frisquet_api", None)
+        if api is not None:
+            api.data.pop("Lastcall", None)
+        await self.coordinator.async_request_refresh()

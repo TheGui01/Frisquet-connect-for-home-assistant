@@ -179,6 +179,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.frisquet_hors_gel.async_start()
     entry.async_on_unload(coordinator.frisquet_hors_gel.async_stop)
 
+    coordinator.vacation_dates = {"start": None, "end": None}
+    coordinator.vacation_api_seen = None
+
     # Charge les plateformes
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
