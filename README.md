@@ -12,6 +12,7 @@
 
 ![Screenshot](FrisquetDeviceSample.png)
 ![Screenshot](FrisquetDeviceSample2.png)
+![Screenshot](Boiler.png)
 
 ## Installation
 
@@ -129,7 +130,10 @@ The integration ships two cards. They are installed with the integration: no ext
 
 ### frisquet-schedule-card
 
+
 Shows the weekly schedule of a zone (Confort / Réduit, plus Hors gel slots) and lets you edit the 30-minute slots directly from the dashboard. Edits are sent to Frisquet through the `frisquet_connect.set_programmation` action; Hors gel slots are kept by Home Assistant (`frisquet_connect.set_hors_gel`).
+
+![Screenshot](ScheduleCards.png)
 
 ```yaml
 type: custom:frisquet-schedule-card
@@ -139,6 +143,7 @@ entity: climate.maison_zone_1
 ### frisquet-day-card
 
 Shows a zone for the current day: current temperature and mode, the day's Confort / Réduit ranges, the setpoints, and optionally the outside temperature and the water heater.
+![Screenshot](DayCard.png)
 
 ```yaml
 type: custom:frisquet-day-card
